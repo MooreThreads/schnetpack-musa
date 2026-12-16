@@ -7,11 +7,24 @@ __all__ = ["gaussian_rbf", "GaussianRBF", "GaussianRBFCentered", "BesselRBF"]
 
 from torch import nn as nn
 
+from schnetpack.nn._musa import native_exp
+
+
+def _device_exp(x: torch.Tensor) -> torch.Tensor:
+    if (
+        not torch.jit.is_scripting()
+        and x.device.type == "musa"
+        and x.dtype == torch.float64
+    ):
+        return native_exp(x)
+    return torch.exp(x)
+
 
 def gaussian_rbf(inputs: torch.Tensor, offsets: torch.Tensor, widths: torch.Tensor):
+
     coeff = -0.5 / torch.pow(widths, 2)
     diff = inputs[..., None] - offsets
-    y = torch.exp(coeff * torch.pow(diff, 2))
+    y = _device_exp(coeff * torch.pow(diff, 2))
     return y
 
 
@@ -34,9 +47,7 @@ class GaussianRBF(nn.Module):
 
         # compute offset and width of Gaussian functions
         offset = torch.linspace(start, cutoff, n_rbf)
-        widths = torch.FloatTensor(
-            torch.abs(offset[1] - offset[0]) * torch.ones_like(offset)
-        )
+        widths = torch.abs(offset[1] - offset[0]) * torch.ones_like(offset)
         if trainable:
             self.widths = nn.Parameter(widths)
             self.offsets = nn.Parameter(offset)

@@ -6,6 +6,7 @@ from torch.nn.init import zeros_
 
 import schnetpack.properties as structure
 from schnetpack.nn import Dense, scatter_add
+from schnetpack.nn._musa import device_norm
 from schnetpack.nn.activations import shifted_softplus
 from schnetpack.representation.schnet import SchNetInteraction
 from schnetpack.utils import required_fields_from_properties
@@ -388,7 +389,7 @@ class FieldSchNet(nn.Module):
             ] + self.electric_field_modifier(inputs)
 
         # compute atom and pair features
-        d_ij = torch.norm(r_ij, dim=1)
+        d_ij = device_norm(r_ij, dim=1)
         f_ij = self.radial_basis(d_ij)
         rcut_ij = self.cutoff_fn(d_ij)
 

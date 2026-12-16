@@ -5,6 +5,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 import schnetpack.nn as snn
+from schnetpack.nn._musa import device_norm
 import schnetpack.nn.so3 as so3
 import schnetpack.properties as properties
 from schnetpack.nn import ElectronicEmbedding
@@ -119,7 +120,7 @@ class SO3net(nn.Module):
         idx_j = inputs[properties.idx_j]
 
         # compute atom and pair features
-        d_ij = torch.norm(r_ij, dim=1, keepdim=True)
+        d_ij = device_norm(r_ij, dim=1, keepdim=True)
         dir_ij = r_ij / d_ij
 
         Yij = self.sphharm(dir_ij)

@@ -69,4 +69,4 @@ version = {attr = "schnetpack.__version__"}
 where = ["src"]
 
 [tool.setuptools.package-data]
-schnetpack = ["configs/**/*.yaml"]
+schnetpack = ["configs/**/*.yaml", "nn/_musa/*.so"]

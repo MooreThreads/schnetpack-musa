@@ -3,6 +3,7 @@ import torch
 from torch import nn
 import schnetpack.properties as properties
 from schnetpack.nn import Dense, scatter_add
+from schnetpack.nn._musa import device_norm
 from schnetpack.nn.activations import shifted_softplus
 
 import schnetpack.nn as snn
@@ -153,7 +154,7 @@ class SchNet(nn.Module):
         idx_j = inputs[properties.idx_j]
 
         # compute pair features
-        d_ij = torch.norm(r_ij, dim=1)
+        d_ij = device_norm(r_ij, dim=1)
         f_ij = self.radial_basis(d_ij)
         rcut_ij = self.cutoff_fn(d_ij)
 

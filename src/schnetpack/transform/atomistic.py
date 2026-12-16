@@ -6,6 +6,7 @@ from ase.data import atomic_masses
 import schnetpack.properties as structure
 from .base import Transform
 from schnetpack.nn import scatter_add
+from schnetpack.nn.utils import move_to_same_device
 
 __all__ = [
     "SubtractCenterOfMass",
@@ -31,7 +32,10 @@ class SubtractCenterOfMass(Transform):
         self,
         inputs: Dict[str, torch.Tensor],
     ) -> Dict[str, torch.Tensor]:
-        masses = torch.tensor(atomic_masses[inputs[structure.Z]])
+        masses = torch.tensor(
+            atomic_masses[inputs[structure.Z].detach().cpu().numpy()],
+            device=inputs[structure.position].device,
+        )
         inputs[structure.position] -= (
             masses.unsqueeze(-1) * inputs[structure.position]
         ).sum(0) / masses.sum()
@@ -141,14 +145,16 @@ class RemoveOffsets(Transform):
         inputs: Dict[str, torch.Tensor],
     ) -> Dict[str, torch.Tensor]:
         if self.remove_mean:
+            mean = move_to_same_device(self.mean, inputs[self._property])
             mean = (
-                self.mean * inputs[structure.n_atoms]
+                mean * inputs[structure.n_atoms]
                 if self.is_extensive
-                else self.mean
+                else mean
             )
             inputs[self._property] -= mean
         if self.remove_atomrefs:
-            atomref_bias = torch.sum(self.atomref[inputs[structure.Z]])
+            atomref = move_to_same_device(self.atomref, inputs[structure.Z])
+            atomref_bias = torch.sum(atomref[inputs[structure.Z]])
             if not self.is_extensive:
                 atomref_bias = atomref_bias / inputs[structure.n_atoms]
             inputs[self._property] -= atomref_bias
@@ -302,17 +308,21 @@ class AddOffsets(Transform):
         inputs: Dict[str, torch.Tensor],
     ) -> Dict[str, torch.Tensor]:
         if self.add_mean:
+            mean = move_to_same_device(self.mean, inputs[self._property])
             mean = (
-                self.mean * inputs[structure.n_atoms]
+                mean * inputs[structure.n_atoms]
                 if self.is_extensive
-                else self.mean
+                else mean
             )
             inputs[self._property] += mean
 
         if self.add_atomrefs:
             idx_m = inputs[structure.idx_m]
-            y0i = self.atomref[inputs[structure.Z]]
-            maxm = int(idx_m[-1]) + 1
+            atomref = move_to_same_device(self.atomref, idx_m)
+            y0i = atomref[inputs[structure.Z]]
+            # Empty batches are valid inputs; avoid indexing a nonexistent
+            # last element while preserving the normal contiguous molecule IDs.
+            maxm = int(idx_m[-1].item()) + 1 if idx_m.numel() else 0
 
             y0 = scatter_add(y0i, idx_m, dim_size=maxm)
 

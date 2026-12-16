@@ -6,6 +6,7 @@ from typing import Union, Dict, Optional
 from schnetpack import units as spk_units
 import schnetpack.nn as snn
 from schnetpack import properties
+from schnetpack.nn._musa import device_norm, device_sqrt
 import numpy as np
 
 __all__ = ["CoulombPotential", "DampedCoulombPotential", "EnergyCoulomb", "EnergyEwald"]
@@ -51,7 +52,7 @@ class DampedCoulombPotential(nn.Module):
             torch.Tensor: Damped potential
         """
         potential = 1.0 / d_ij
-        damped = 1.0 / torch.sqrt(d_ij**2 + 1)
+        damped = 1.0 / device_sqrt(d_ij**2 + 1)
         f_switch = self.switch_fn(d_ij)
 
         return f_switch * damped + (1 - f_switch) * potential
@@ -128,7 +129,7 @@ class EnergyCoulomb(nn.Module):
             idx_i = inputs[properties.idx_i]
             idx_j = inputs[properties.idx_j]
 
-        d_ij = torch.norm(r_ij, dim=1)
+        d_ij = device_norm(r_ij, dim=1)
 
         n_atoms = q.shape[0]
         n_molecules = int(idx_m[-1]) + 1
@@ -140,9 +141,10 @@ class EnergyCoulomb(nn.Module):
         # Apply cutoff if requested (shifting to zero)
         if self.cutoff is not None:
             potential = potential + self.shift**2 / potential - 2.0 * self.shift
-            potential = torch.where(
-                d_ij <= self.cutoff, potential, torch.zeros_like(potential)
-            )
+            # ``torch.where`` is not implemented for float64 on muDNN; use an
+            # exact masked_fill selection instead of a 0/1 product, which would
+            # turn Inf/NaN entries into NaN (0 * Inf).
+            potential = potential.masked_fill(~(d_ij <= self.cutoff), 0.0)
 
         y = snn.scatter_add((q_ij * potential), idx_i, dim_size=n_atoms)
         y = snn.scatter_add(y, idx_m, dim_size=n_molecules)

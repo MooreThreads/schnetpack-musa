@@ -5,7 +5,11 @@ import torch.nn as nn
 
 from torch.autograd import grad
 
-from schnetpack.nn.utils import derivative_from_molecular, derivative_from_atomic
+from schnetpack.nn.utils import (
+    derivative_from_molecular,
+    derivative_from_atomic,
+    move_to_same_device,
+)
 import schnetpack.properties as properties
 
 __all__ = ["Forces", "Strain", "Response"]
@@ -88,6 +92,8 @@ class Forces(nn.Module):
                 keepdim=True,
             )[:, :, None]
             inputs[self.stress_key] = stress / volume
+            if inputs[self.stress_key].device != cell.device:
+                raise RuntimeError("stress response left the source device")
 
         return inputs
 
@@ -439,26 +445,42 @@ class Strain(nn.Module):
     """
 
     def forward(self, inputs: Dict[str, torch.Tensor]):
-        strain = torch.zeros_like(inputs[properties.cell])
+        def _right_multiply(left: torch.Tensor, right: torch.Tensor) -> torch.Tensor:
+            """Multiply row vectors/matrices by ``right`` on MUSA.
+
+            MUSA 5.2 does not expose double-precision batched matmul through
+            muDNN.  This contraction is algebraically identical to
+            ``torch.matmul(left, right)`` and stays entirely on the source
+            device, while retaining the original matmul path for CUDA/CPU.
+            """
+            if left.device.type != "musa":
+                return torch.matmul(left, right)
+            return torch.sum(left.unsqueeze(-1) * right.unsqueeze(-3), dim=-2)
+
+        cell = inputs[properties.cell]
+        strain = torch.zeros_like(cell)
+        # Keep the strain graph on the originating device (CUDA or MUSA).
+        if strain.device != cell.device:
+            strain = move_to_same_device(strain, cell)
         strain.requires_grad_()
         inputs[properties.strain] = strain
         strain = strain.transpose(1, 2)
 
         # strain cell
-        inputs[properties.cell] = inputs[properties.cell] + torch.matmul(
+        inputs[properties.cell] = inputs[properties.cell] + _right_multiply(
             inputs[properties.cell], strain
         )
 
         # strain positions
         idx_m = inputs[properties.idx_m]
         strain_i = strain[idx_m]
-        inputs[properties.R] = inputs[properties.R] + torch.matmul(
+        inputs[properties.R] = inputs[properties.R] + _right_multiply(
             inputs[properties.R][:, None, :], strain_i
         ).squeeze(1)
 
         idx_i = inputs[properties.idx_i]
         strain_ij = strain_i[idx_i]
-        inputs[properties.offsets] = inputs[properties.offsets] + torch.matmul(
+        inputs[properties.offsets] = inputs[properties.offsets] + _right_multiply(
             inputs[properties.offsets][:, None, :], strain_ij
         ).squeeze(1)
         return inputs

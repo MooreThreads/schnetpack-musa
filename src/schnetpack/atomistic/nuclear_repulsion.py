@@ -6,6 +6,13 @@ from typing import Union, Callable, Dict, Optional
 import schnetpack.properties as properties
 import schnetpack.nn as snn
 import schnetpack.units as spk_units
+from schnetpack.nn._musa import (
+    device_exp,
+    device_l1_normalize,
+    device_norm,
+    device_pow,
+    device_softplus,
+)
 
 __all__ = ["ZBLRepulsionEnergy"]
 
@@ -70,7 +77,7 @@ class ZBLRepulsionEnergy(nn.Module):
     def forward(self, inputs: Dict[str, torch.Tensor]) -> Dict[str, torch.Tensor]:
         z = inputs[properties.Z]
         r_ij = inputs[properties.Rij]
-        d_ij = torch.norm(r_ij, dim=1)
+        d_ij = device_norm(r_ij, dim=1)
         idx_i = inputs[properties.idx_i]
         idx_j = inputs[properties.idx_j]
         idx_m = inputs[properties.idx_m]
@@ -79,15 +86,15 @@ class ZBLRepulsionEnergy(nn.Module):
         n_molecules = int(idx_m[-1]) + 1
 
         # Construct screening function
-        a = z ** F.softplus(self.a_pow)
-        a_ij = (a[idx_i] + a[idx_j]) * F.softplus(self.a_div)
+        a = device_pow(z, device_softplus(self.a_pow))
+        a_ij = (a[idx_i] + a[idx_j]) * device_softplus(self.a_div)
         # Get exponents and coefficients, normalize the latter
-        exponents = a_ij[..., None] * F.softplus(self.exponents)[None, ...]
-        coefficients = F.softplus(self.coefficients)[None, ...]
-        coefficients = F.normalize(coefficients, p=1.0, dim=1)
+        exponents = a_ij[..., None] * device_softplus(self.exponents)[None, ...]
+        coefficients = device_softplus(self.coefficients)[None, ...]
+        coefficients = device_l1_normalize(coefficients, dim=1)
 
         screening = torch.sum(
-            coefficients * torch.exp(-exponents * d_ij[:, None]), dim=1
+            coefficients * device_exp(-exponents * d_ij[:, None]), dim=1
         )
 
         # Compute nuclear repulsion

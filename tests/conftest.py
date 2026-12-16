@@ -445,3 +445,142 @@ def environment_nonperiodic():
 def environment(request, environment_nonperiodic, environment_periodic):
     environments = [environment_nonperiodic, environment_periodic]
     return environments[request.param]
+
+
+# --- MUSA fixture plumbing (original fixtures/assertions unchanged) ---
+import os as _os
+
+_MUSA_TEST_FLAG = "SCHNETPACK_TEST_USE_MUSA"
+# The leased S5000 muDNN has no float64 transcendental unary kernels
+# (EXP/LOG raise NOT_SUPPORTED for DOUBLE).  Instead of routing those original
+# double inputs to the CPU, the native mcc backend supplies real device
+# exp/log/log1p kernels (see schnetpack.nn._musa) so the unchanged upstream
+# tests run their float64 reference expression on the MUSA device.
+
+_FACTORY_NAMES = (
+    "tensor",
+    "as_tensor",
+    "rand",
+    "randn",
+    "zeros",
+    "ones",
+    "empty",
+    "full",
+    "arange",
+    "linspace",
+)
+
+
+def _require_musa_device():
+    import torch
+    import torch_musa  # registers the real PrivateUse1 backend
+
+    if not torch.musa.is_available() or torch.musa.device_count() < 1:
+        raise RuntimeError("MUSA device is required; CPU production fallback is disabled")
+    return torch.device("musa:0")
+
+
+@pytest.fixture(scope="session", autouse=True)
+def musa_runtime_device():
+    """Optionally place original CPU-created fixtures onto the real MUSA device.
+
+    The upstream suite must retain its normal CPU behavior unless the dedicated
+    MUSA runner opts in explicitly.  All monkey-patched Torch state is restored
+    even when a test fails.
+    """
+    if _os.environ.get(_MUSA_TEST_FLAG) != "1":
+        yield None
+        return
+
+    import torch
+
+    device = _require_musa_device()
+    from schnetpack.nn._musa import (
+        disable_double_transcendentals,
+        enable_double_transcendentals,
+    )
+
+    enable_double_transcendentals()
+    try:
+        previous_default_device = torch.get_default_device()
+    except AttributeError:
+        previous_default_device = torch.device("cpu")
+    import functools
+
+    originals = {"Tensor.numpy": torch.Tensor.numpy, "LongTensor": torch.LongTensor}
+    originals.update({name: getattr(torch, name) for name in _FACTORY_NAMES})
+
+    def _place(kwargs):
+        if kwargs.get("device") is not None:
+            return kwargs
+        kwargs["device"] = device
+        return kwargs
+
+    def _factory(fn):
+        @functools.wraps(fn)
+        def wrapper(*args, **kwargs):
+            # Preserve upstream CPU RNG/input generation, then transfer only.
+            if kwargs.get("device") is not None:
+                return fn(*args, **kwargs)
+            generated = fn(*args, **{**kwargs, "device": "cpu"})
+            moved = generated.to(device)
+            if generated.is_leaf and generated.requires_grad and fn.__name__ != "as_tensor":
+                moved = moved.detach().requires_grad_(True)
+            return moved
+
+        return wrapper
+
+    def _long_tensor(*args, **kwargs):
+        kwargs.pop("device", None)
+        return originals["LongTensor"](*args, **kwargs).to(device)
+
+    class _MusaLongTensor(torch.Tensor):
+        """Class shim: device-aware ``torch.LongTensor``.
+
+        Kept a real class (not a plain function) because ``torch.jit`` uses
+        ``torch.LongTensor`` inside an ``issubclass`` tuple, which requires a
+        class object.
+        """
+
+        def __new__(cls, *args, **kwargs):
+            return _long_tensor(*args, **kwargs)
+
+    def _numpy(self, *args, **kwargs):
+        if self.device.type != "cpu":
+            self = self.cpu()
+        return originals["Tensor.numpy"](self, *args, **kwargs)
+
+    try:
+        torch.set_default_device("cpu")
+        for name in _FACTORY_NAMES:
+            setattr(torch, name, _factory(originals[name]))
+        torch.LongTensor = _MusaLongTensor
+        torch.Tensor.numpy = _numpy
+        yield device
+    finally:
+        # Restore every global even when one assignment fails.  A restoration
+        # error is actionable test-environment corruption, so surface it
+        # instead of silently leaving later tests with altered Torch state.
+        restore_errors = []
+        for target, value in (("torch.Tensor.numpy", originals["Tensor.numpy"]),) + tuple(
+            (f"torch.{name}", originals[name]) for name in _FACTORY_NAMES
+        ) + (("torch.LongTensor", originals["LongTensor"]),):
+            try:
+                if target.endswith("Tensor.numpy"):
+                    torch.Tensor.numpy = value
+                else:
+                    setattr(torch, target.split(".")[-1], value)
+            except Exception as exc:
+                restore_errors.append(f"{target}: {exc!r}")
+        try:
+            torch.set_default_device(previous_default_device)
+        except Exception as exc:
+            restore_errors.append(f"torch.set_default_device: {exc!r}")
+        try:
+            disable_double_transcendentals()
+        except Exception as exc:
+            restore_errors.append(f"disable_double_transcendentals: {exc!r}")
+        if restore_errors:
+            raise RuntimeError(
+                "failed to restore Torch test state: " + "; ".join(restore_errors)
+            )

@@ -6,6 +6,7 @@ import torch.nn.functional as F
 
 import schnetpack.properties as properties
 import schnetpack.nn as snn
+from schnetpack.nn._musa import device_activation, device_norm, device_sqrt
 
 
 __all__ = ["PaiNN", "PaiNNInteraction", "PaiNNMixing"]
@@ -102,7 +103,9 @@ class PaiNNMixing(nn.Module):
         ## intra-atomic
         mu_mix = self.mu_channel_mix(mu)
         mu_V, mu_W = torch.split(mu_mix, self.n_atom_basis, dim=-1)
-        mu_Vn = torch.sqrt(torch.sum(mu_V**2, dim=-2, keepdim=True) + self.epsilon)
+        mu_Vn = device_sqrt(
+            torch.sum(mu_V**2, dim=-2, keepdim=True) + self.epsilon
+        )
 
         ctx = torch.cat([q, mu_Vn], dim=-1)
         x = self.intraatomic_context_net(ctx)
@@ -160,6 +163,7 @@ class PaiNN(nn.Module):
         """
         super(PaiNN, self).__init__()
 
+        activation = device_activation(activation)
         self.n_atom_basis = n_atom_basis
         self.n_interactions = n_interactions
         self.cutoff_fn = cutoff_fn
@@ -224,7 +228,7 @@ class PaiNN(nn.Module):
         n_atoms = atomic_numbers.shape[0]
 
         # compute atom and pair features
-        d_ij = torch.norm(r_ij, dim=1, keepdim=True)
+        d_ij = device_norm(r_ij, dim=1, keepdim=True)
         dir_ij = r_ij / d_ij
         phi_ij = self.radial_basis(d_ij)
         fcut = self.cutoff_fn(d_ij)

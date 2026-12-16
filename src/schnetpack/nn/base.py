@@ -1,11 +1,12 @@
 from typing import Callable, Union, Optional
 
 import torch
-import torch.nn.functional as F
 from torch import nn
 from torch.nn.init import xavier_uniform_
 
 from torch.nn.init import zeros_
+
+from schnetpack.nn._musa import device_linear
 
 
 __all__ = ["Dense"]
@@ -50,6 +51,6 @@ class Dense(nn.Linear):
             self.bias_init(self.bias)
 
     def forward(self, input: torch.Tensor):
-        y = F.linear(input, self.weight, self.bias)
+        y = device_linear(input, self.weight, self.bias)
         y = self.activation(y)
         return y

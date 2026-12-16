@@ -2,6 +2,8 @@ import math
 import torch
 from torch import nn
 
+from schnetpack.nn._musa import native_exp
+
 __all__ = [
     "CosineCutoff",
     "MollifierCutoff",
@@ -51,7 +53,7 @@ class CosineCutoff(nn.Module):
             cutoff (float, optional): cutoff radius.
         """
         super(CosineCutoff, self).__init__()
-        self.register_buffer("cutoff", torch.FloatTensor([cutoff]))
+        self.register_buffer("cutoff", torch.tensor([cutoff], dtype=torch.float32))
 
     def forward(self, input: torch.Tensor):
         return cosine_cutoff(input, self.cutoff)
@@ -74,7 +76,14 @@ def mollifier_cutoff(input: torch.Tensor, cutoff: torch.Tensor, eps: torch.Tenso
     """
     mask = (input + eps < cutoff).float()
     exponent = 1.0 - 1.0 / (1.0 - torch.pow(input * mask / cutoff, 2))
-    cutoffs = torch.exp(exponent)
+    if (
+        not torch.jit.is_scripting()
+        and exponent.device.type == "musa"
+        and exponent.dtype == torch.float64
+    ):
+        cutoffs = native_exp(exponent)
+    else:
+        cutoffs = torch.exp(exponent)
     cutoffs = cutoffs * mask
     return cutoffs
 
@@ -97,8 +106,8 @@ class MollifierCutoff(nn.Module):
             eps: Offset added to distances for numerical stability.
         """
         super(MollifierCutoff, self).__init__()
-        self.register_buffer("cutoff", torch.FloatTensor([cutoff]))
-        self.register_buffer("eps", torch.FloatTensor([eps]))
+        self.register_buffer("cutoff", torch.tensor([cutoff], dtype=torch.float32))
+        self.register_buffer("eps", torch.tensor([eps], dtype=torch.float32))
 
     def forward(self, input: torch.Tensor):
         return mollifier_cutoff(input, self.cutoff, self.eps)

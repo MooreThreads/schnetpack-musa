@@ -1,0 +1,2 @@
+include musa_backend.mu musa_backend.h
+recursive-include src/schnetpack/nn/_musa *.so

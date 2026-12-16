@@ -1,6 +1,8 @@
 import math
 import torch
 import torch.nn as nn
+
+from schnetpack.nn._musa import device_sqrt
 import schnetpack.nn as snn
 from .ops.so3 import generate_clebsch_gordan_rsh, sparsify_clebsch_gordon, sh_indices
 from .ops.math import binom
@@ -115,7 +117,10 @@ class RealSphericalHarmonics(nn.Module):
         Rs = torch.broadcast_to(directions[:, None, None, :2], target_shape)
         pows = torch.broadcast_to(self.powers[None], target_shape)
 
-        Rs = torch.where(pows == 0, torch.ones_like(Rs), Rs)
+        # ``torch.where`` is not implemented for float64 on muDNN; use an
+        # exact masked_fill selection instead of a 0/1 product, which would
+        # turn Inf/NaN entries into NaN (0 * Inf).
+        Rs = Rs.masked_fill(pows == 0, 1.0)
 
         temp = Rs**self.powers
         monomials_xy = torch.prod(temp, dim=-1)
@@ -140,12 +145,12 @@ class RealSphericalHarmonics(nn.Module):
         ]
         z = torch.broadcast_to(directions[:, 2, None, None, None], target_shape)
         zpows = torch.broadcast_to(self.zpow[None], target_shape)
-        z = torch.where(zpows == 0, torch.ones_like(z), z)
+        z = z.masked_fill(zpows == 0, 1.0)
         zk = z**zpows
 
         Pi = torch.sum(zk * self.cPi, dim=-1)  # batch x L x M
         Pi_lm = Pi[:, self.lidx, abs(self.midx)]
-        sphharm = torch.sqrt((2 * self.flidx + 1) / (2 * math.pi)) * Pi_lm * ABm
+        sphharm = device_sqrt((2 * self.flidx + 1) / (2 * math.pi)) * Pi_lm * ABm
         return sphharm
 
 

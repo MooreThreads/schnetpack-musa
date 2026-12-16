@@ -3,9 +3,36 @@ from typing import Callable, Optional
 import torch
 from torch import nn as nn
 
-__all__ = ["replicate_module", "derivative_from_atomic", "derivative_from_molecular"]
+__all__ = [
+    "replicate_module",
+    "derivative_from_atomic",
+    "derivative_from_molecular",
+    "accelerator_device_type",
+    "move_to_same_device",
+]
 
 from torch.autograd import grad
+
+
+def accelerator_device_type() -> str:
+    """Return the preferred accelerator backend name.
+
+    CUDA remains the default when available. MUSA is selected only when the
+    torch_musa backend is registered and a device is present.
+    """
+    if hasattr(torch, "cuda") and torch.cuda.is_available():
+        return "cuda"
+    musa = getattr(torch, "musa", None)
+    if musa is not None and musa.is_available():
+        return "musa"
+    return "cpu"
+
+
+def move_to_same_device(tensor: torch.Tensor, ref: torch.Tensor) -> torch.Tensor:
+    """Place ``tensor`` on ``ref``'s device without changing dtype or values."""
+    if tensor.device == ref.device:
+        return tensor
+    return tensor.to(device=ref.device)
 
 
 def replicate_module(

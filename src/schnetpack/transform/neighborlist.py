@@ -1,15 +1,10 @@
 import os
 import torch
 import shutil
-import fasteners
-from ase import Atoms
-from ase.neighborlist import neighbor_list as ase_neighbor_list
-from matscipy.neighbours import neighbour_list as msp_neighbor_list
+from schnetpack.nn.utils import move_to_same_device
 from .base import Transform
-from dirsync import sync
 import numpy as np
 from typing import Optional, Dict, List
-from vesin import NeighborList as vesin_nl
 
 __all__ = [
     "ASENeighborList",
@@ -111,6 +106,8 @@ class CachedNeighborList(Transform):
             inputs.update(data)
         except IOError:
             # acquire lock for caching
+            import fasteners
+
             lock = fasteners.InterProcessLock(
                 os.path.join(
                     self.cache_location, f"cache_{inputs[properties.idx][0]}.lock"
@@ -146,6 +143,7 @@ class CachedNeighborList(Transform):
         if self.cache_workdir is not None:
             if self.keep_cache:
                 try:
+                    from dirsync import sync
                     sync(self.cache_workdir, self.cache_path, "sync")
                 except:
                     pass
@@ -185,6 +183,9 @@ class NeighborListTransform(Transform):
         pbc = inputs[properties.pbc]
 
         idx_i, idx_j, offset = self._build_neighbor_list(Z, R, cell, pbc, self._cutoff)
+        idx_i = move_to_same_device(idx_i, R)
+        idx_j = move_to_same_device(idx_j, R)
+        offset = move_to_same_device(offset, R)
         inputs[properties.idx_i] = idx_i.detach()
         inputs[properties.idx_j] = idx_j.detach()
         inputs[properties.offsets] = offset
@@ -216,12 +217,20 @@ class ASENeighborList(NeighborListTransform):
     """
 
     def _build_neighbor_list(self, Z, positions, cell, pbc, cutoff):
-        at = Atoms(numbers=Z, positions=positions, cell=cell, pbc=pbc)
+        from ase import Atoms
+        from ase.neighborlist import neighbor_list as ase_neighbor_list
+
+        at = Atoms(
+            numbers=Z.detach().cpu().numpy(),
+            positions=positions.detach().cpu().numpy(),
+            cell=cell.detach().cpu().numpy(),
+            pbc=pbc.detach().cpu().numpy(),
+        )
 
         idx_i, idx_j, S = ase_neighbor_list("ijS", at, cutoff, self_interaction=False)
-        idx_i = torch.from_numpy(idx_i)
-        idx_j = torch.from_numpy(idx_j)
-        S = torch.from_numpy(S).to(dtype=positions.dtype)
+        idx_i = torch.from_numpy(idx_i).to(device=positions.device)
+        idx_j = torch.from_numpy(idx_j).to(device=positions.device)
+        S = torch.from_numpy(S).to(dtype=positions.dtype, device=positions.device)
         offset = torch.mm(S, cell)
         return idx_i, idx_j, offset
 
@@ -245,6 +254,8 @@ class VesinNeighborList(NeighborListTransform):
             periodic = False
         else:
             raise ValueError("vesin neighbor list does not support mixed PBC settings.")
+        from vesin import NeighborList as vesin_nl
+
         results = vesin_nl(cutoff=float(cutoff), full_list=True).compute(
             points=pos_np, box=cell_np, periodic=periodic, quantities="ijS"
         )
@@ -266,7 +277,15 @@ class MatScipyNeighborList(NeighborListTransform):
     def _build_neighbor_list(
         self, Z, positions, cell, pbc, cutoff, eps=1e-6, buffer=1.0
     ):
-        at = Atoms(numbers=Z, positions=positions, cell=cell, pbc=pbc)
+        from ase import Atoms
+        from matscipy.neighbours import neighbour_list as msp_neighbor_list
+
+        at = Atoms(
+            numbers=Z.detach().cpu().numpy(),
+            positions=positions.detach().cpu().numpy(),
+            cell=cell.detach().cpu().numpy(),
+            pbc=pbc.detach().cpu().numpy(),
+        )
 
         # Add cell if none is present (volume = 0)
         if at.cell.volume < eps:
@@ -278,9 +297,9 @@ class MatScipyNeighborList(NeighborListTransform):
 
         # Compute neighborhood
         idx_i, idx_j, S = msp_neighbor_list("ijS", at, cutoff)
-        idx_i = torch.from_numpy(idx_i).long()
-        idx_j = torch.from_numpy(idx_j).long()
-        S = torch.from_numpy(S).to(dtype=positions.dtype)
+        idx_i = torch.from_numpy(idx_i).to(device=positions.device).long()
+        idx_j = torch.from_numpy(idx_j).to(device=positions.device).long()
+        S = torch.from_numpy(S).to(dtype=positions.dtype, device=positions.device)
         offset = torch.mm(S, cell)
 
         return idx_i, idx_j, offset

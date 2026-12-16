@@ -3,6 +3,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 import schnetpack.nn as snn
+from schnetpack.nn._musa import device_norm
 from typing import Tuple
 
 __all__ = ["GatedEquivariantBlock"]
@@ -58,7 +59,7 @@ class GatedEquivariantBlock(nn.Module):
         scalars, vectors = inputs
         vmix = self.mix_vectors(vectors)
         vectors_V, vectors_W = torch.split(vmix, self.n_vout, dim=-1)
-        vectors_Vn = torch.norm(vectors_V, dim=-2)
+        vectors_Vn = device_norm(vectors_V, dim=-2)
 
         ctx = torch.cat([scalars, vectors_Vn], dim=-1)
         x = self.scalar_net(ctx)
